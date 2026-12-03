@@ -2,9 +2,9 @@
 Contributors: netgiro, smartmediais
 Tags: netgíró, netgiro, split payments, woocommerce
 Donate link: -
-Stable tag: 5.1.3
+Stable tag: 5.1.4
 Requires at least: 5.8
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 7.4
 WC requires at least: 8.5.0
 WC tested up to: 11.0.1
@@ -33,6 +33,9 @@ Netgíró is a secure and widely used Icelandic payment solution, enabling merch
 
 == Upgrade Notice ==
 
+= 5.1.4 =
+Compatibility and payment processing improvements.
+
 = 5.0 =
 Critical update improving plugin structure, security, workflow consistency, and WooCommerce compatibility. All merchants strongly advised to upgrade.
 
@@ -54,6 +57,10 @@ Register at: [https://partner.netgiro.is/Account/Register](https://partner.netgi
 Integrates securely with Netgíró's payment gateway ([Privacy Policy](https://www.netgiro.is/en/privacy-policy/)).
 
 == Changelog ==
+= 5.1.4 =
+* Verified compatibility with WordPress 7.1 and WooCommerce 11.0.1.
+* Improved payment processing reliability.
+
 = 5.1.3 =
 * Added verified compatibility with WooCommerce 11.0.1.
 * Aligned the missing confirmation setting fallback with the recommended Server Callback mode.

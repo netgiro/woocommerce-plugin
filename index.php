@@ -4,12 +4,13 @@
  * Plugin Name: Netgíró Payment Gateway for WooCommerce
  * Plugin URI: https://www.netgiro.is
  * Description: Official Netgíró Payment Gateway integration for WooCommerce.
- * Version: 5.1.3
+ * Version: 5.1.4
  * Author: Netgíró
  * Text Domain: netgiro-payment-gateway-for-woocommerce
  * Domain Path: /languages
  * Author URI: https://www.netgiro.is
  * Requires Plugins: woocommerce
+ * Requires at least: 5.8
  * WC requires at least: 8.5.0
  * WC tested up to: 11.0.1
  * WC Payment Gateway: yes
@@ -24,7 +25,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'NETGIRO_PLUGIN_VERSION', '5.1.3' );
+define( 'NETGIRO_PLUGIN_VERSION', '5.1.4' );
 define( 'NETGIRO_PLUGIN_FILE', __FILE__ );
 define( 'NETGIRO_PLUGIN_PATH', plugin_dir_path( __FILE__ ) );
 define( 'NETGIRO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
