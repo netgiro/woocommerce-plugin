@@ -8,7 +8,7 @@
  * Refund success is determined by a 200 OK HTTP status.
  *
  * @package Netgiro\Payments
- * @version 5.1.3
+ * @version 5.1.4
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -451,7 +451,6 @@ class Netgiro_API {
 		$log_context = array(
 			'url'     => $url,
 			'method'  => $method,
-			'headers' => $args['headers'] ?? array(),
 			'body'    => $args['body'] ?? null,
 			'timeout' => $args['timeout'] ?? $this->timeout,
 		);

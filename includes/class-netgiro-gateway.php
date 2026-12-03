@@ -4,7 +4,7 @@
  * Netgíró WooCommerce Payment Gateway
  *
  * @package Netgiro\Payments
- * @version 5.1.3
+ * @version 5.1.4
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -29,6 +29,7 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 
 	const META_KEY_NETGIRO_STATUS     = '_netgiro_payment_status';
 	const META_KEY_CALLBACK_VALIDATED = '_netgiro_callback_validated';
+	const META_KEY_PAYMENT_REFERENCE  = '_netgiro_payment_reference';
 
 	const FLAG_AUTHORIZED = 'NETGIRO_AUTHORIZED';
 	const FLAG_CONFIRMED  = 'NETGIRO_CONFIRMED';
@@ -114,7 +115,23 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 	 * @return array
 	 */
 	public function process_payment( $order_id ) {
+		if ( ! $this->has_valid_credentials() ) {
+			wc_add_notice( __( 'Netgíró is temporarily unavailable. Please choose another payment method.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+			return array( 'result' => 'failure' );
+		}
+
 		$order = wc_get_order( $order_id );
+		if ( ! $order instanceof WC_Order || 'netgiro' !== $order->get_payment_method() || ! $order->has_status( array( 'pending', 'failed' ) ) || ! $order->needs_payment() ) {
+			wc_add_notice( __( 'Invalid order.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+			return array( 'result' => 'failure' );
+		}
+
+		try {
+			$this->begin_new_payment_attempt( $order );
+		} catch ( Throwable $error ) {
+			wc_add_notice( __( 'Netgíró is temporarily unavailable. Please choose another payment method.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+			return array( 'result' => 'failure' );
+		}
 
 		return array(
 			'result'   => 'success',
@@ -128,8 +145,94 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 	 * @param int $order_id The WooCommerce order ID.
 	 */
 	public function generate_payment_form( int $order_id ): void {
+		if ( ! $this->has_valid_credentials() ) {
+			wc_add_notice( __( 'Netgíró is temporarily unavailable. Please choose another payment method.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+			return;
+		}
+
+		$order = wc_get_order( $order_id );
+		if ( ! $order instanceof WC_Order || 'netgiro' !== $order->get_payment_method() || ! $order->has_status( array( 'pending', 'failed' ) ) || ! $order->needs_payment() ) {
+			wc_add_notice( __( 'Invalid order.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+			return;
+		}
+
+		if ( '' === (string) $order->get_meta( self::META_KEY_PAYMENT_REFERENCE, true ) ) {
+			if ( '' !== $order->get_transaction_id() || $order->get_meta( self::META_KEY_CALLBACK_VALIDATED, true ) || $order->get_meta( self::META_KEY_NETGIRO_STATUS, true ) ) {
+				wc_add_notice( __( 'Invalid order.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+				return;
+			}
+			try {
+				$this->begin_new_payment_attempt( $order );
+			} catch ( Throwable $error ) {
+				wc_add_notice( __( 'Netgíró is temporarily unavailable. Please choose another payment method.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+				return;
+			}
+		}
+
 		$payment_form = new Netgiro_Payment_Form( $this );
 		$payment_form->generate_netgiro_form( $order_id );
+	}
+
+	/**
+	 * Start a fresh payment attempt before redirecting to Netgíró.
+	 *
+	 * Bind each attempt to its own signed reference before redirecting.
+	 *
+	 * @param WC_Order $order Order receiving a new payment attempt.
+	 */
+	protected function begin_new_payment_attempt( WC_Order $order ): void {
+		$reference = $order->get_id() . '-' . bin2hex( random_bytes( 8 ) );
+		$order->update_meta_data( self::META_KEY_PAYMENT_REFERENCE, $reference );
+		$order->set_transaction_id( '' );
+		$order->delete_meta_data( self::META_KEY_CALLBACK_VALIDATED );
+		$order->delete_meta_data( self::META_KEY_NETGIRO_STATUS );
+		if ( ! $order->save() ) {
+			throw new RuntimeException( 'Unable to save payment reference.' );
+		}
+		$saved_order = wc_get_order( $order->get_id() );
+		if ( ! $saved_order instanceof WC_Order || ! hash_equals( $reference, (string) $saved_order->get_meta( self::META_KEY_PAYMENT_REFERENCE, true ) ) || '' !== $saved_order->get_transaction_id() || $saved_order->get_meta( self::META_KEY_CALLBACK_VALIDATED, true ) || $saved_order->get_meta( self::META_KEY_NETGIRO_STATUS, true ) ) {
+			throw new RuntimeException( 'Unable to verify saved payment reference.' );
+		}
+	}
+
+	/**
+	 * Resolve an order ID without changing the signed reference.
+	 *
+	 * @param string $reference Payment reference.
+	 * @return int Order ID, or zero for a malformed reference.
+	 */
+	protected function get_order_id_from_reference( string $reference ): int {
+		if ( ! preg_match( '/\A([1-9][0-9]*)(?:-[a-f0-9]{16})?\z/', $reference, $matches ) ) {
+			return 0;
+		}
+		$order_id = absint( $matches[1] );
+		return (string) $order_id === $matches[1] ? $order_id : 0;
+	}
+
+	/**
+	 * Match the current attempt, retaining legacy references for older orders.
+	 *
+	 * @param WC_Order $order Order being validated.
+	 * @param string   $reference Full signed payment reference.
+	 * @return bool Whether the reference belongs to the current attempt.
+	 */
+	protected function is_current_payment_reference( WC_Order $order, string $reference ): bool {
+		$current_reference = (string) $order->get_meta( self::META_KEY_PAYMENT_REFERENCE, true );
+		if ( '' === $current_reference ) {
+			return (string) $order->get_id() === $reference;
+		}
+		return hash_equals( $current_reference, $reference );
+	}
+
+	/**
+	 * Do not offer payments with missing credentials.
+	 */
+	public function has_valid_credentials(): bool {
+		return '' !== trim( (string) $this->secretkey ) && '' !== trim( (string) $this->application_id );
+	}
+
+	public function is_available() {
+		return $this->has_valid_credentials() && parent::is_available();
 	}
 
 	/**
@@ -140,6 +243,12 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 	 * Must respond with "OK" (HTTP 200) for Netgíró to proceed with customer redirect.
 	 */
 	public function process_netgiro_callback(): void {
+		if ( '' === trim( (string) $this->secretkey ) ) {
+			status_header( 403 );
+			echo 'ERROR: Gateway not configured';
+			exit;
+		}
+
 		$logger = wc_get_logger();
 		$logger->info( 'Netgíró callback process started.', array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
 
@@ -157,7 +266,8 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 			$source = $is_post ? $_POST : $_GET;
 		}
 
-		$reference_number  = isset( $source['ng_referenceNumber'] ) ? sanitize_text_field( wp_unslash( $source['ng_referenceNumber'] ) ) : '';
+		// Preserve the exact signed reference; its format is strictly validated below.
+		$reference_number  = isset( $source['ng_referenceNumber'] ) && is_string( $source['ng_referenceNumber'] ) ? wp_unslash( $source['ng_referenceNumber'] ) : '';
 		$transaction_id    = isset( $source['ng_transactionid'] ) ? sanitize_text_field( wp_unslash( $source['ng_transactionid'] ) ) : '';
 		$invoice_number    = isset( $source['ng_invoiceNumber'] ) ? sanitize_text_field( wp_unslash( $source['ng_invoiceNumber'] ) ) : '';
 		$total_amount      = isset( $source['ng_totalAmount'] ) ? sanitize_text_field( wp_unslash( $source['ng_totalAmount'] ) ) : '';
@@ -165,14 +275,14 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 		$netgiro_signature = isset( $source['ng_netgiroSignature'] ) ? sanitize_text_field( wp_unslash( $source['ng_netgiroSignature'] ) ) : '';
 		// phpcs:enable WordPress.Security.NonceVerification.Recommended
 
-		if ( empty( $reference_number ) || empty( $transaction_id ) || empty( $invoice_number ) || empty( $netgiro_signature ) ) {
+		if ( ! $this->get_order_id_from_reference( $reference_number ) || empty( $transaction_id ) || empty( $invoice_number ) || ! ctype_digit( $total_amount ) || ! in_array( $status, array( '1', '2', '5' ), true ) || empty( $netgiro_signature ) ) {
 			$logger->error( 'Callback: Missing required parameters.', array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
 			status_header( 400 );
 			echo 'ERROR: Missing required parameters';
 			exit;
 		}
 
-		$order_id = absint( $reference_number );
+		$order_id = $this->get_order_id_from_reference( $reference_number );
 		$order    = wc_get_order( $order_id );
 
 		if ( ! $order instanceof WC_Order ) {
@@ -203,7 +313,6 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 					'order_id' => $order_id,
 				)
 			);
-			$order->add_order_note( __( 'Netgíró callback failed: Signature mismatch.', 'netgiro-payment-gateway-for-woocommerce' ) );
 			status_header( 403 );
 			echo 'ERROR: Signature mismatch';
 			exit;
@@ -219,25 +328,38 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 					'order_id' => $order_id,
 				)
 			);
-			$order->add_order_note(
-				sprintf(
-					// translators: %1$s: expected order amount, %2$s: received callback amount.
-					__( 'Netgíró callback failed: Amount mismatch. Expected %1$s, received %2$s.', 'netgiro-payment-gateway-for-woocommerce' ),
-					wc_price( $order_total ),
-					wc_price( floatval( $total_amount ) )
-				)
-			);
 			status_header( 400 );
 			echo 'ERROR: Amount mismatch';
 			exit;
 		}
 
-		// Check if callback already processed (idempotency)
+		if ( ! $this->is_current_payment_reference( $order, $reference_number ) ) {
+			status_header( 409 );
+			echo 'ERROR: Payment reference mismatch';
+			exit;
+		}
+
+		// Reject a different transaction before acknowledging a replay or saving anything.
+		$stored_transaction = $order->get_transaction_id();
+		if ( '' !== $stored_transaction && $stored_transaction !== $transaction_id ) {
+			status_header( 409 );
+			echo 'ERROR: Transaction mismatch';
+			exit;
+		}
+
+		// Never downgrade a paid, cancelled or refunded order.
+		if ( ! $order->has_status( array( 'pending', 'on-hold', 'failed' ) ) ) {
+			$already_paid = $order->is_paid() && $stored_transaction === $transaction_id && '5' !== $status;
+			status_header( $already_paid ? 200 : 409 );
+			echo $already_paid ? 'OK' : 'ERROR: Order is no longer payable';
+			exit;
+		}
+
+		// A validated but unpaid order requires an explicit new payment attempt.
 		$callback_validated = $order->get_meta( self::META_KEY_CALLBACK_VALIDATED, true );
 		if ( $callback_validated ) {
-			$logger->info( "Callback: Order {$order_id} already validated. Returning OK.", array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
-			status_header( 200 );
-			echo 'OK';
+			status_header( 409 );
+			echo 'ERROR: Payment already processed';
 			exit;
 		}
 
@@ -349,11 +471,17 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 	 * Validates ng_ parameters, signature, updates order status, and sets initial Netgíró status flag.
 	 */
 	public function process_netgiro_return(): void {
+		if ( '' === trim( (string) $this->secretkey ) ) {
+			status_header( 403 );
+			exit;
+		}
+
 		$logger = wc_get_logger();
 
 		$logger->info( 'Netgíró return process started.', array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Processing callback data from Netgíró payment gateway
-		$reference_number  = isset( $_GET['ng_referenceNumber'] ) ? sanitize_text_field( wp_unslash( $_GET['ng_referenceNumber'] ) ) : '';
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Preserve the signed reference; its exact format is strictly validated below.
+		$reference_number  = isset( $_GET['ng_referenceNumber'] ) && is_string( $_GET['ng_referenceNumber'] ) ? wp_unslash( $_GET['ng_referenceNumber'] ) : '';
 		$transaction_id    = isset( $_GET['ng_transactionid'] ) ? sanitize_text_field( wp_unslash( $_GET['ng_transactionid'] ) ) : '';
 		$invoice_number    = isset( $_GET['ng_invoiceNumber'] ) ? sanitize_text_field( wp_unslash( $_GET['ng_invoiceNumber'] ) ) : '';
 		$total_amount      = isset( $_GET['ng_totalAmount'] ) ? sanitize_text_field( wp_unslash( $_GET['ng_totalAmount'] ) ) : '';
@@ -361,13 +489,13 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 		$netgiro_signature = isset( $_GET['ng_netgiroSignature'] ) ? sanitize_text_field( wp_unslash( $_GET['ng_netgiroSignature'] ) ) : '';
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Processing callback data from Netgíró payment gateway
 
-		if ( empty( $reference_number ) || empty( $transaction_id ) || empty( $invoice_number ) || empty( $netgiro_signature ) ) {
+		if ( ! $this->get_order_id_from_reference( $reference_number ) || empty( $transaction_id ) || empty( $invoice_number ) || ! ctype_digit( $total_amount ) || ! in_array( $status, array( '1', '2', '5' ), true ) || empty( $netgiro_signature ) ) {
 			$logger->error( 'Missing required parameters on return. Redirecting to checkout.', array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
 			wp_safe_redirect( wc_get_checkout_url() );
 			exit;
 		}
 
-		$order_id = absint( $reference_number );
+		$order_id = $this->get_order_id_from_reference( $reference_number );
 		$order    = wc_get_order( $order_id );
 
 		if ( ! $order instanceof WC_Order ) {
@@ -382,14 +510,35 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 
 		if ( ! hash_equals( $expected_hash, $netgiro_signature ) ) {
 			$logger->error(
-				'Signature mismatch on return. Marking order as failed.',
+				'Signature mismatch on return. Ignoring request.',
 				array(
 					'source'   => 'netgiro-payment-gateway-for-woocommerce',
 					'order_id' => $order_id,
 				)
 			);
-			$order->update_status( 'failed', __( 'Netgíró signature mismatch.', 'netgiro-payment-gateway-for-woocommerce' ) );
+			wp_safe_redirect( wc_get_checkout_url() );
+			exit;
+		}
 
+		// All validation must precede transaction, status, metadata and note writes.
+		$stored_transaction = $order->get_transaction_id();
+		if ( ! $this->is_current_payment_reference( $order, $reference_number ) || $order->get_payment_method() !== $this->id || (int) $total_amount !== (int) round( $order->get_total() ) || ( '' !== $stored_transaction && $stored_transaction !== $transaction_id ) ) {
+			wp_safe_redirect( wc_get_checkout_url() );
+			exit;
+		}
+
+		if ( ! $order->has_status( array( 'pending', 'on-hold', 'failed' ) ) || ( '1' === $status && self::FLAG_AUTHORIZED === $order->get_meta( self::META_KEY_NETGIRO_STATUS, true ) ) ) {
+			wp_safe_redirect( $this->get_return_url( $order ) );
+			exit;
+		}
+
+		$confirmation_type = $this->get_option( 'confirmation_type' );
+		if ( $order->get_meta( self::META_KEY_CALLBACK_VALIDATED, true ) ) {
+			wp_safe_redirect( wc_get_checkout_url() );
+			exit;
+		}
+		$return_action     = $this->get_return_payment_action( $confirmation_type, $status );
+		if ( '5' !== $status && 'invalid' === $return_action ) {
 			wp_safe_redirect( wc_get_checkout_url() );
 			exit;
 		}
@@ -435,54 +584,16 @@ class Netgiro_Gateway extends WC_Payment_Gateway {
 			exit;
 		}
 
-		$confirmation_type = $this->get_option( 'confirmation_type' );
-		$return_action     = $this->get_return_payment_action( $confirmation_type, $status );
-
-		if ( 'invalid' === $return_action ) {
-			$logger->error(
-				sprintf( 'Return: Order %d received unknown payment status: %s.', $order_id, $status ),
-				array( 'source' => 'netgiro-payment-gateway-for-woocommerce' )
-			);
-			$order->update_status(
-				'failed',
-				sprintf(
-					// Translators: %1$s is the unexpected Netgíró status.
-					__( 'Netgíró returned an unexpected payment status: %1$s', 'netgiro-payment-gateway-for-woocommerce' ),
-					$status
-				)
-			);
-			wp_safe_redirect( wc_get_checkout_url() );
-			exit;
-		}
-
 		// Handle Server Callback mode (ConfirmationType=1)
 		if ( 'callback' === $return_action ) {
-			$callback_validated = $order->get_meta( self::META_KEY_CALLBACK_VALIDATED, true );
-
-			if ( $callback_validated ) {
-				// Callback already processed this order successfully
-				$logger->info( sprintf( 'Return: Order %d already validated by callback. Proceeding to redirect.', $order_id ), array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
-			} else {
-				// Callback hasn't completed yet - this is normal due to timing
-				// Set order to pending, callback will complete it shortly
-				$logger->info( sprintf( 'Return: Order %d callback still processing. Showing success, callback will complete payment.', $order_id ), array( 'source' => 'netgiro-payment-gateway-for-woocommerce' ) );
-
-				// Set order to pending if not already set
-				if ( ! in_array( $order->get_status(), array( 'processing', 'completed' ), true ) ) {
-					$order->update_status(
-						'pending',
-						sprintf(
-							// Translators: %1$s is the transaction ID
-							__( 'Payment authorized. Waiting for Netgíró server callback confirmation. Transaction ID: %1$s', 'netgiro-payment-gateway-for-woocommerce' ),
-							$transaction_id
-						)
-					);
-				}
-
-				// Store transaction ID for when callback arrives
-				$order->set_transaction_id( $transaction_id );
-				$order->save();
-			}
+			$order->update_status(
+				'pending',
+				sprintf(
+					// Translators: %1$s is the transaction ID.
+					__( 'Payment authorized. Waiting for Netgíró server callback confirmation. Transaction ID: %1$s', 'netgiro-payment-gateway-for-woocommerce' ),
+					$transaction_id
+				)
+			);
 
 			// Show success to customer and let callback complete payment in background
 			WC()->cart->empty_cart();

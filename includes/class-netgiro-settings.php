@@ -7,7 +7,7 @@
  * displayed in the WooCommerce settings area.
  *
  * @package Netgiro\Payments
- * @version 5.1.3
+ * @version 5.1.4
  */
 
 defined( 'ABSPATH' ) || exit;

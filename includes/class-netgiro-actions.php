@@ -5,7 +5,7 @@
  * Adds an admin action to check transaction status via the Netgíró API.
  *
  * @package Netgiro\Payments
- * @version 5.1.3
+ * @version 5.1.4
  */
 
 defined( 'ABSPATH' ) || exit;

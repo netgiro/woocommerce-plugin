@@ -7,7 +7,7 @@
  * Registers the payment method type and provides necessary data to the frontend script.
  *
  * @package Netgiro\Payments
- * @version 5.1.3
+ * @version 5.1.4
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -137,6 +137,8 @@ class Netgiro_Block_Support extends AbstractPaymentMethodType {
 	 * Here we align with the Netgíró Gateway settings or your own logic.
 	 */
 	public function is_active(): bool {
-		return isset( $this->settings['enabled'] ) && 'yes' === $this->settings['enabled'];
+		return isset( $this->settings['enabled'] ) && 'yes' === $this->settings['enabled']
+			&& '' !== trim( (string) ( $this->settings['secretkey'] ?? '' ) )
+			&& '' !== trim( (string) ( $this->settings['application_id'] ?? '' ) );
 	}
 }

@@ -6,7 +6,7 @@
  * Generates a payment form that auto-submits customers to Netgíró checkout.
  *
  * @package Netgiro\Payments
- * @version 5.1.3
+ * @version 5.1.4
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -122,8 +122,13 @@ class Netgiro_Payment_Form {
 		$callback_url = add_query_arg( 'wc-api', 'WC_netgiro_callback', home_url( '/' ) );
 
 		$total_amount = (int) round( $order->get_total() );
+		$reference    = (string) $order->get_meta( Netgiro_Gateway::META_KEY_PAYMENT_REFERENCE, true );
+		if ( '' === $reference ) {
+			wc_add_notice( __( 'Invalid order.', 'netgiro-payment-gateway-for-woocommerce' ), 'error' );
+			return;
+		}
 
-		$signature = hash( 'sha256', $secretkey . $order_id . $total_amount . $application_id );
+		$signature = hash( 'sha256', $secretkey . $reference . $total_amount . $application_id );
 
 		$netgiro_args = array(
 			'ApplicationID'        => $application_id,
@@ -131,7 +136,7 @@ class Netgiro_Payment_Form {
 			'PaymentSuccessfulURL' => $success_url,
 			'PaymentCancelledURL'  => $cancel_url,
 			'ConfirmationType'     => $confirmation_type,
-			'ReferenceNumber'      => (string) $order_id,
+			'ReferenceNumber'      => $reference,
 			'TotalAmount'          => $total_amount,
 			'Signature'            => $signature,
 			'PrefixUrlParameters'  => 'true',
